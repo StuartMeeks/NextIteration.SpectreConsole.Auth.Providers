@@ -88,7 +88,10 @@ TFM-independent and safe — and hand-fix the few remaining `style` diagnostics.
 
 Minor and patch updates auto-merge behind CI. Major updates stay open for a human — that
 is deliberate, not a backlog to clear. Packages with per-TFM floors have all updates
-suppressed via `ignore`; bump those by hand when a new .NET major lands.
+suppressed via `ignore`; bump those by hand when a new .NET major lands. So is
+`Microsoft.Extensions.DependencyInjection` (the test container): it requires the floored
+`DependencyInjection.Abstractions` at its own version, so a Dependabot bump to it rewrites
+the net8 floor (Auth.Providers PR #57). Bump it by hand alongside the floors.
 
 The estate targets LTS .NET releases only. .NET 11 (STS) is skipped and the next target
 framework is .NET 12, so `dependabot.yml` ignores every `Microsoft.*` / `System.*` 11.x

@@ -51,6 +51,13 @@ updates:
     # floored line ships as a patch on that line, applied by hand), but worth
     # knowing.
     #
+    # Microsoft.Extensions.DependencyInjection is not floored itself (it is the
+    # test-only container) but is ignored ENTIRELY too: every release requires
+    # DependencyInjection.Abstractions at least at its own version, so bumping it
+    # makes Dependabot raise the floored Abstractions to match, rewriting the net8.0
+    # floor despite that package's own ignore entry (Auth.Providers PR #57,
+    # 8.0.2 -> 10.0.15). STANDARD.md 4.10 (FLOOR_COUPLED). Bump it by hand.
+    #
     # The last two entries are NOT repo-specific: STANDARD.md 4.13 requires them,
     # identical, in every repo. .NET 11 is an STS release the estate skips (1.1;
     # next target is .NET 12), so its 11.x packages are ignored by VERSION, not
@@ -58,6 +65,7 @@ updates:
     # -------------------------------------------------------------------------
     ignore:
       - dependency-name: Microsoft.Extensions.DependencyInjection.Abstractions
+      - dependency-name: Microsoft.Extensions.DependencyInjection
       - dependency-name: Microsoft.Extensions.Http
       - dependency-name: "Microsoft.*"
         versions: ["11.*"]
