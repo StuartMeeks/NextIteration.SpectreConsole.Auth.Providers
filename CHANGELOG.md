@@ -11,6 +11,25 @@ and each package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [2.5.0 / 2.5.0 / 2.5.0 / 2.5.0] — 2026-12-21
+
+_Coordinated minor release of all four providers (Adobe → 2.5.0, Airtable → 2.5.0, SoftwareOne → 2.5.0, GitHub → 2.5.0). **SoftwareOne 2.4.0 cannot add accounts** against the current Marketplace API. Read **Fixed** before upgrading. GitHub gains refreshed-token write-back, and all four move to core `NextIteration.SpectreConsole.Auth` 2.4.2._
+
+### Changed
+
+- **Adopted core `NextIteration.SpectreConsole.Auth` 2.4.2.** The floor moved to
+  `[2.4.2,3.0.0)`; the cap is unchanged. A range resolves to its floor, so this is what
+  delivers core 2.4.1's fix to consumers: on the macOS Keychain backend, a call made straight
+  after a write could miss the item, and `accounts add` reported a credential selected when it
+  wasn't. Core 2.4.2 is documentation only. Neither changed a provider-facing interface or a
+  platform floor, so the `net8.0` / `net10.0` `Microsoft.Extensions.*` floors are unchanged.
+- **SoftwareOne: the default base URL is now `https://api.platform.softwareone.com/public/`.**
+  The old default, `https://api.softwareone.com/`, no longer serves the Marketplace API. It
+  only changes the prompt's default. Stored credentials keep the base URL they were added
+  with.
+
 ### Added
 
 - **GitHub: refreshed tokens are written back to the store.** When the parameterless
@@ -29,8 +48,8 @@ and each package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tokens (a GitHub App with *User-to-server token expiration*). Airtable, SoftwareOne and
   Adobe, whose secrets do not expire, cover scoping the secret down and rotating it. All link
   to the core package's *Who can read your credentials* section.
-- **Required core range corrected to `[2.4.0,3.0.0)`** in the four READMEs. They still said
-  `[2.3.0,3.0.0)` after the floor moved, and the GitHub write-back now needs 2.4.0.
+- **Required core range updated to `[2.4.2,3.0.0)`** in the four READMEs. They still said
+  `[2.3.0,3.0.0)` after the floor moved to 2.4.0, which the GitHub write-back needs.
 
 ### Security
 
@@ -44,6 +63,18 @@ and each package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **SoftwareOne: `accounts add` works again.** The collector checked the token with
+  `GET {BaseUrl}/v1/accounts/api-tokens?eq(token,'…')&limit=2`. The Marketplace API no
+  longer allows filtering on `token` and rejects that with `400` (`"token": ["Invalid
+  property path."]`), so no SoftwareOne account could be added. Marketplace tokens have the
+  shape `idt:TKN-xxxx-xxxx:secret`, so the collector now takes the token id from the token and
+  calls `GET {BaseUrl}/v1/accounts/api-tokens/{TKN-id}`, which returns that token's record. It
+  rejects a record for a different id rather than storing another token's metadata. The
+  prompt now rejects a value that is not in the `idt:…:…` shape, so a truncated paste fails
+  at the prompt rather than after the remaining questions. This also takes the secret out of
+  the request URL: only the token id is in the path, and the secret travels in the
+  `Authorization` header. Credentials already stored are unaffected; the lookup runs only at
+  add time.
 - **CodeQL `cs/local-not-disposed` alert in the SoftwareOne HTTP-logging tests.** The test handler built its `HttpResponseMessage` inline inside `Task.FromResult`, so the analyser could not see that ownership passes to the caller, which disposes it. The response now comes from a small factory method, matching the other stub handlers. Test code only; no package change.
 
 ---

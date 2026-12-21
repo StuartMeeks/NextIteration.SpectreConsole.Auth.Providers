@@ -8,8 +8,9 @@ using Xunit;
 namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne.Tests
 {
     /// <summary>
-    /// The Marketplace token-lookup endpoint takes the API token in an
-    /// <c>eq(token,'…')</c> query filter, and Microsoft.Extensions.Http logs the
+    /// Up to 2.4.0 the Marketplace token lookup took the API token in an
+    /// <c>eq(token,'…')</c> query filter (the lookup is now by token id; the
+    /// suppression is kept as defence in depth), and Microsoft.Extensions.Http logs the
     /// request URI through its own pipeline logger. On the 8.0.x floor this repo
     /// declares for net8.0 that URI is logged unredacted at Information level, so
     /// any consumer with an information-level logger would write the plaintext,

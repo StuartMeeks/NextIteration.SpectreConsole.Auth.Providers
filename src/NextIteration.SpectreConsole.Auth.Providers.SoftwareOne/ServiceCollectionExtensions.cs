@@ -28,13 +28,15 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne
         /// </para>
         /// <para>
         /// This method registers the collector's own named client with default
-        /// logging suppressed. The Marketplace token-lookup endpoint takes the
-        /// token in an <c>eq(token,'…')</c> query filter, and
+        /// logging suppressed. Up to 2.4.0 the token lookup carried the token in
+        /// an <c>eq(token,'…')</c> query filter, and
         /// <c>Microsoft.Extensions.Http</c> 8.x logs the full request URI at
-        /// <c>Information</c> level — so without the suppression any consumer
-        /// with an information-level logger writes the plaintext token to its
-        /// log on every <c>accounts add</c>. Suppression is scoped to this one
-        /// named client and does not affect the consumer's other clients.
+        /// <c>Information</c> level, so the plaintext token reached any
+        /// information-level log. The lookup now carries only the token id in
+        /// the URL; the suppression stays as defence in depth, because the
+        /// request URL is not where a credential-validating client should be
+        /// traced. Suppression is scoped to this one named client and does not
+        /// affect the consumer's other clients.
         /// </para>
         /// </remarks>
         public static IServiceCollection AddSoftwareOneAuthProvider(this IServiceCollection services)
@@ -42,7 +44,7 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne
             // Registering the named client here rather than leaving it to the
             // consumer is what makes the suppression reliable: default logging
             // is on unless something turns it off, and a consumer cannot be
-            // expected to know the URL carries a credential.
+            // expected to know which of its clients handle a credential.
             services.AddHttpClient(SoftwareOneCredentialCollector.HttpClientName)
                 .RemoveAllLoggers();
 

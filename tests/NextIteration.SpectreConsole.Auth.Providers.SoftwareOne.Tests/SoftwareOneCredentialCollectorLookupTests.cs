@@ -15,147 +15,164 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne.Tests
     {
         private static readonly Uri BaseUrl = new("https://api.softwareone.com/");
 
-        [Fact]
-        public async Task LookupTokenAsync_SingleMatch_ReturnsTokenDto()
-        {
-            var http = StubHttpClientFactory.ReturningJson("""
+        // Marketplace tokens are idt:<token id>:<secret>; the lookup resolves
+        // the token by the id it carries.
+        private const string ApiToken = "idt:TKN-4134-7330:AbC+dEf/123=";
+
+        private const string TokenRecordJson = """
             {
-              "data": [
-                {
-                  "id": "TOK-001",
-                  "name": "prod-deploy",
-                  "account": { "id": "ACC-777", "name": "Contoso GmbH", "type": "Reseller" }
-                }
-              ]
+              "id": "TKN-4134-7330",
+              "revision": 2,
+              "name": "prod-deploy",
+              "status": "Active",
+              "account": { "id": "ACC-777", "name": "Contoso GmbH", "type": "Vendor", "status": "Active" }
             }
-            """);
+            """;
+
+        [Fact]
+        public async Task LookupTokenAsync_ReturnsTokenDto()
+        {
+            var http = StubHttpClientFactory.ReturningJson(TokenRecordJson);
             var collector = new SoftwareOneCredentialCollector(http);
 
-            var token = await collector.LookupTokenAsync(BaseUrl, "abc-123");
+            var token = await collector.LookupTokenAsync(BaseUrl, ApiToken);
 
-            Assert.Equal("TOK-001", token.Id);
+            Assert.Equal("TKN-4134-7330", token.Id);
             Assert.Equal("prod-deploy", token.Name);
             Assert.Equal("ACC-777", token.Account.Id);
             Assert.Equal("Contoso GmbH", token.Account.Name);
-            Assert.Equal("Reseller", token.Account.Type);
+            Assert.Equal("Vendor", token.Account.Type);
         }
 
         [Fact]
-        public async Task LookupTokenAsync_SingleMatch_SendsBearerAuthAndCorrectPath()
+        public async Task LookupTokenAsync_SendsBearerAuthAndGetsTheTokenById()
         {
-            var http = StubHttpClientFactory.ReturningJson("""
-            { "data": [ { "id": "T", "name": "n", "account": { "id": "A", "name": "a", "type": "t" } } ] }
-            """);
+            var http = StubHttpClientFactory.ReturningJson(TokenRecordJson);
             var collector = new SoftwareOneCredentialCollector(http);
 
-            await collector.LookupTokenAsync(BaseUrl, "my-token-value");
+            await collector.LookupTokenAsync(BaseUrl, ApiToken);
 
             Assert.NotNull(http.LastRequest);
             Assert.Equal(HttpMethod.Get, http.LastRequest!.Method);
             Assert.Equal("Bearer", http.LastRequest.Headers.Authorization?.Scheme);
-            Assert.Equal("my-token-value", http.LastRequest.Headers.Authorization?.Parameter);
-            Assert.Contains("/v1/accounts/api-tokens?eq(token,'my-token-value')&limit=2",
-                http.LastRequest.RequestUri?.ToString() ?? string.Empty,
-                StringComparison.Ordinal);
+            Assert.Equal(ApiToken, http.LastRequest.Headers.Authorization?.Parameter);
+            Assert.Equal(
+                "https://api.softwareone.com/v1/accounts/api-tokens/TKN-4134-7330",
+                http.LastRequest.RequestUri?.AbsoluteUri);
         }
 
         [Fact]
-        public async Task LookupTokenAsync_TokenValueWithSpecialChars_IsUrlEncoded()
+        public async Task LookupTokenAsync_NeverPutsTheSecretInTheRequestUrl()
         {
-            var http = StubHttpClientFactory.ReturningJson("""
-            { "data": [ { "id": "T", "name": "n", "account": { "id": "A", "name": "a", "type": "t" } } ] }
-            """);
+            // The old eq(token,'…') search carried the whole token in the query
+            // string, where proxies and access logs see it. The id lookup must
+            // carry only the token id.
+            var http = StubHttpClientFactory.ReturningJson(TokenRecordJson);
             var collector = new SoftwareOneCredentialCollector(http);
 
-            await collector.LookupTokenAsync(BaseUrl, "token with spaces & slash/");
+            await collector.LookupTokenAsync(BaseUrl, ApiToken);
 
-            // URL-encoded: space -> %20, & -> %26, / -> %2F.
-            // Use AbsoluteUri (canonical form) rather than ToString() which
-            // returns a display-friendly form that decodes %20 back to space.
             var uri = http.LastRequest!.RequestUri!.AbsoluteUri;
-            Assert.Contains("token%20with%20spaces%20%26%20slash%2F", uri, StringComparison.Ordinal);
+            Assert.DoesNotContain("AbC", uri, StringComparison.Ordinal);
+            Assert.DoesNotContain(Uri.EscapeDataString("AbC+dEf/123="), uri, StringComparison.Ordinal);
+            Assert.Empty(http.LastRequest.RequestUri.Query);
         }
 
-        [Fact]
-        public async Task LookupTokenAsync_ZeroMatches_Throws()
+        [Theory]
+        [InlineData("abc-123")]
+        [InlineData("TKN-4134-7330")]
+        [InlineData("idt:")]
+        [InlineData("idt:TKN-4134-7330")]
+        [InlineData("idt:TKN-4134-7330:")]
+        [InlineData("idt::secret")]
+        [InlineData("idt:TKN/../x:secret")]
+        public async Task LookupTokenAsync_TokenNotInMarketplaceShape_ThrowsWithoutCallingTheApi(string apiToken)
         {
-            var http = StubHttpClientFactory.ReturningJson("""{ "data": [] }""");
+            var http = StubHttpClientFactory.ReturningJson(TokenRecordJson);
             var collector = new SoftwareOneCredentialCollector(http);
 
             var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => collector.LookupTokenAsync(BaseUrl, "abc-123"));
+                () => collector.LookupTokenAsync(BaseUrl, apiToken));
 
-            Assert.Contains("zero matches", ex.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("idt:TKN-xxxx-xxxx:secret", ex.Message, StringComparison.Ordinal);
+            Assert.Null(http.LastRequest);
         }
 
         [Fact]
-        public async Task LookupTokenAsync_MultipleMatches_Throws()
+        public async Task LookupTokenAsync_RecordForADifferentToken_Throws()
         {
             var http = StubHttpClientFactory.ReturningJson("""
-            {
-              "data": [
-                { "id": "T1", "name": "n1", "account": { "id": "A1", "name": "a1", "type": "t1" } },
-                { "id": "T2", "name": "n2", "account": { "id": "A2", "name": "a2", "type": "t2" } }
-              ]
-            }
+            { "id": "TKN-0000-0000", "name": "n", "account": { "id": "A", "name": "a", "type": "Vendor" } }
             """);
             var collector = new SoftwareOneCredentialCollector(http);
 
             var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => collector.LookupTokenAsync(BaseUrl, "abc-123"));
+                () => collector.LookupTokenAsync(BaseUrl, ApiToken));
 
-            Assert.Contains("2 matches", ex.Message, StringComparison.Ordinal);
+            Assert.Contains("TKN-0000-0000", ex.Message, StringComparison.Ordinal);
         }
 
         [Fact]
-        public async Task LookupTokenAsync_When200DataArrayIsNull_ThrowsInsteadOfNullReference()
-        {
-            // `required` only pins presence, so {"data":null} deserializes
-            // cleanly; result.Data.Count would then be a NullReferenceException
-            // rather than something the user can act on.
-            var http = StubHttpClientFactory.ReturningJson("""{ "data": null }""");
-            var collector = new SoftwareOneCredentialCollector(http);
-
-            var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => collector.LookupTokenAsync(BaseUrl, "abc-123"));
-
-            Assert.Contains("data array was null", ex.Message, StringComparison.Ordinal);
-        }
-
-        [Fact]
-        public async Task LookupTokenAsync_When200MatchHasNullAccount_ThrowsInsteadOfNullReference()
+        public async Task LookupTokenAsync_When200RecordHasNullAccount_ThrowsInsteadOfNullReference()
         {
             var http = StubHttpClientFactory.ReturningJson(
-                """{ "data": [ { "id": "TKN-1", "name": "n", "account": null } ] }""");
+                """{ "id": "TKN-4134-7330", "name": "n", "account": null }""");
             var collector = new SoftwareOneCredentialCollector(http);
 
             var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => collector.LookupTokenAsync(BaseUrl, "abc-123"));
+                () => collector.LookupTokenAsync(BaseUrl, ApiToken));
 
             Assert.Contains("incomplete", ex.Message, StringComparison.Ordinal);
         }
 
-        [Theory]
-        [InlineData("https://api.softwareone.com/", "https://api.softwareone.com/v1/accounts/api-tokens")]
-        [InlineData("https://api.softwareone.com", "https://api.softwareone.com/v1/accounts/api-tokens")]
-        // Without normalisation a path-based gateway lost its prefix and the
-        // user got a 404 or a "token not found" message pointing at their token
-        // rather than at the mangled URL.
-        [InlineData("https://gateway.corp.example/softwareone", "https://gateway.corp.example/softwareone/v1/accounts/api-tokens")]
-        [InlineData("https://gateway.corp.example/softwareone/", "https://gateway.corp.example/softwareone/v1/accounts/api-tokens")]
-        public async Task LookupTokenAsync_PreservesThePathOfAPathBasedBaseUrl(string baseUrl, string expectedPathPrefix)
+        [Fact]
+        public async Task LookupTokenAsync_When200BodyIsJsonNull_Throws()
         {
-            var http = StubHttpClientFactory.ReturningJson("""
-            { "data": [ { "id": "T", "name": "n", "account": { "id": "A", "name": "a", "type": "t" } } ] }
-            """);
+            var http = StubHttpClientFactory.ReturningJson("null");
             var collector = new SoftwareOneCredentialCollector(http);
 
-            await collector.LookupTokenAsync(new Uri(baseUrl, UriKind.Absolute), "abc-123");
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => collector.LookupTokenAsync(BaseUrl, ApiToken));
+        }
 
-            Assert.StartsWith(
-                expectedPathPrefix,
-                http.LastRequest!.RequestUri!.AbsoluteUri,
-                StringComparison.Ordinal);
+        [Theory]
+        [InlineData("idt:TKN-4134-7330:secret", "TKN-4134-7330")]
+        // The secret may itself contain ':'; only the first separator after
+        // the id matters.
+        [InlineData("idt:TKN-1:se:cr:et", "TKN-1")]
+        [InlineData("IDT:TKN-1:secret", "TKN-1")]
+        public void TryGetTokenId_ExtractsTheIdSegment(string apiToken, string expected)
+        {
+            Assert.True(SoftwareOneCredentialCollector.TryGetTokenId(apiToken, out var id));
+            Assert.Equal(expected, id);
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("   ")]
+        [InlineData("abc-123")]
+        public void ValidateApiToken_RejectsValuesNotInMarketplaceShape(string value)
+            => Assert.False(SoftwareOneCredentialCollector.ValidateApiToken(value).Successful);
+
+        [Fact]
+        public void ValidateApiToken_AcceptsAMarketplaceToken()
+            => Assert.True(SoftwareOneCredentialCollector.ValidateApiToken(ApiToken).Successful);
+
+        [Theory]
+        [InlineData("https://api.softwareone.com/", "https://api.softwareone.com/v1/accounts/api-tokens/TKN-4134-7330")]
+        [InlineData("https://api.softwareone.com", "https://api.softwareone.com/v1/accounts/api-tokens/TKN-4134-7330")]
+        // Without normalisation a path-based base URL lost its prefix. The
+        // Marketplace public API is itself path-based (…/public).
+        [InlineData("https://api.platform.softwareone.com/public", "https://api.platform.softwareone.com/public/v1/accounts/api-tokens/TKN-4134-7330")]
+        [InlineData("https://gateway.corp.example/softwareone/", "https://gateway.corp.example/softwareone/v1/accounts/api-tokens/TKN-4134-7330")]
+        public async Task LookupTokenAsync_PreservesThePathOfAPathBasedBaseUrl(string baseUrl, string expectedUri)
+        {
+            var http = StubHttpClientFactory.ReturningJson(TokenRecordJson);
+            var collector = new SoftwareOneCredentialCollector(http);
+
+            await collector.LookupTokenAsync(new Uri(baseUrl, UriKind.Absolute), ApiToken);
+
+            Assert.Equal(expectedUri, http.LastRequest!.RequestUri!.AbsoluteUri);
         }
 
         [Fact]
@@ -167,7 +184,7 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne.Tests
             var collector = new SoftwareOneCredentialCollector(http);
 
             var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => collector.LookupTokenAsync(BaseUrl, "abc-123"));
+                () => collector.LookupTokenAsync(BaseUrl, ApiToken));
 
             Assert.Contains("Unauthorized", ex.Message, StringComparison.Ordinal);
             Assert.Contains("unauthorized", ex.Message, StringComparison.Ordinal);
@@ -176,11 +193,10 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne.Tests
         [Fact]
         public async Task LookupTokenAsync_HttpError_RedactsTokenFromBody()
         {
-            // Simulate a misbehaving upstream proxy that echoes the request URL
-            // (which carries the token in the eq(token,'…') query) back into the
-            // error body. The collector must redact the token before it lands in
+            // Simulate a misbehaving upstream proxy that echoes the request
+            // (Authorization header included) back into the error body. The collector must redact the token before it lands in
             // the exception message — otherwise the credential leaks via logs.
-            const string tokenValue = "tok-secret-12345";
+            const string tokenValue = "idt:TKN-1:tok-secret-12345";
             var http = StubHttpClientFactory.ReturningJson(
                 $$"""{ "error": "bad gateway", "request_url": "/v1/accounts/api-tokens?eq(token,'{{tokenValue}}')&limit=2" }""",
                 HttpStatusCode.BadGateway);
@@ -199,20 +215,19 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne.Tests
         [Theory]
         // A token needing no escaping — the case the original test used, and the
         // only one the old literal-only redaction actually covered.
-        [InlineData("tok-secret-12345")]
+        [InlineData("idt:TKN-1:tok-secret-12345")]
         // Real Marketplace tokens carry an "idt:" prefix and base64 payloads, so
         // ':' '+' '/' '=' are the norm, not the edge case. Each of these escapes
         // to something that does not contain the raw value, so redacting only
         // the literal left the token in the message verbatim.
-        [InlineData("idt:AbC+dEf/123=")]
-        [InlineData("abc+def/ghi=")]
-        [InlineData("idt:AbC-123_x")]
-        [InlineData("tok with spaces")]
+        [InlineData("idt:TKN-1:AbC+dEf/123=")]
+        [InlineData("idt:TKN-1:abc+def/ghi=")]
+        [InlineData("idt:TKN-1:AbC-123_x")]
+        [InlineData("idt:TKN-1:tok with spaces")]
         public async Task LookupTokenAsync_HttpError_RedactsPercentEncodedTokenFromBody(string tokenValue)
         {
-            // The request URL carries Uri.EscapeDataString(apiToken), so that is
-            // the form a proxy echoing the URL puts in the body — the exact
-            // threat the sanitiser's own comment names.
+            // A proxy echoing request data may put the percent-encoded form in
+            // the body; both forms must be redacted.
             var encoded = Uri.EscapeDataString(tokenValue);
             var http = StubHttpClientFactory.ReturningJson(
                 $$"""{ "error": "bad gateway", "request_url": "/v1/accounts/api-tokens?eq(token,'{{encoded}}')&limit=2" }""",
@@ -251,7 +266,7 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne.Tests
             var collector = new SoftwareOneCredentialCollector(http);
 
             var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => collector.LookupTokenAsync(BaseUrl, "abc-123"));
+                () => collector.LookupTokenAsync(BaseUrl, ApiToken));
 
             Assert.Contains("[truncated]", ex.Message, StringComparison.Ordinal);
             Assert.True(ex.Message.Length < 1024, $"Expected truncated message, was {ex.Message.Length} chars");
@@ -308,8 +323,8 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne.Tests
         [InlineData("http://example.com/")]
         public void ValidateSecureBaseUrl_RejectsCleartextHttpForNonLoopback(string url)
         {
-            // The token rides in the URL query — cleartext http would expose it
-            // on every hop and in any access log.
+            // The token rides in the Authorization header — cleartext http
+            // would expose it on every hop.
             var result = SoftwareOneCredentialCollector.ValidateSecureBaseUrl(url);
             Assert.False(result.Successful);
             Assert.Contains("https", result.Message ?? string.Empty, StringComparison.Ordinal);
@@ -340,7 +355,7 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne.Tests
             var collector = new SoftwareOneCredentialCollector(http);
 
             var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => collector.LookupTokenAsync(BaseUrl, "abc-123"));
+                () => collector.LookupTokenAsync(BaseUrl, ApiToken));
 
             Assert.IsType<System.Text.Json.JsonException>(ex.InnerException);
         }

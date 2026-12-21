@@ -18,7 +18,7 @@ Drops a ready-to-use `SoftwareOneCredential`, `SoftwareOneToken`, authentication
 dotnet add package NextIteration.SpectreConsole.Auth.Providers.SoftwareOne
 ```
 
-Requires the core package (`NextIteration.SpectreConsole.Auth`, major-capped range `[2.4.0,3.0.0)`) — NuGet pulls it in transitively. Core 1.x is not supported: core 2.0.0 added a `CancellationToken` to the interfaces these providers implement.
+Requires the core package (`NextIteration.SpectreConsole.Auth`, major-capped range `[2.4.2,3.0.0)`) — NuGet pulls it in transitively. Core 1.x is not supported: core 2.0.0 added a `CancellationToken` to the interfaces these providers implement.
 
 ---
 
@@ -76,12 +76,12 @@ public sealed class MarketplaceClient(SoftwareOneAuthenticationService auth, IHt
 
 ## What gets stored
 
-Each `accounts add` run validates the supplied token against the Marketplace API and, on exactly one match, serialises a `SoftwareOneCredential` into the encrypted keystore:
+Each `accounts add` run validates the supplied token against the Marketplace API and, if it resolves, serialises a `SoftwareOneCredential` into the encrypted keystore:
 
 | Field         | Source              | Notes                                         |
 |---------------|---------------------|-----------------------------------------------|
-| `ApiToken`    | hidden prompt       | Long-lived portal-issued token                |
-| `BaseUrl`     | prompt (validated)  | Absolute http(s) URL, default `https://api.softwareone.com/` |
+| `ApiToken`    | hidden prompt       | Long-lived portal-issued token, `idt:TKN-xxxx-xxxx:secret` |
+| `BaseUrl`     | prompt (validated)  | Absolute http(s) URL, default `https://api.platform.softwareone.com/public/` |
 | `Environment` | selection prompt    | `Production` / `Staging` / `Test`             |
 | `Actor`       | selection prompt    | `Operations` / `Vendor`                       |
 | `TokenId`     | API lookup          | SoftwareOne-side identifier for the token     |
@@ -100,11 +100,12 @@ SoftwareOne tokens are **long-lived** and issued out-of-band via the Marketplace
 
 ### Add-time validation
 
-Before storing, the collector performs a live `GET {BaseUrl}/v1/accounts/api-tokens?eq(token,'…')&limit=2` authenticated with the user-supplied token. Three outcomes:
+Marketplace API tokens have the shape `idt:TKN-xxxx-xxxx:secret`. Before storing, the collector takes the token id (`TKN-xxxx-xxxx`) from the token and performs a live `GET {BaseUrl}/v1/accounts/api-tokens/{TKN-id}` authenticated with the user-supplied token. Only the id is in the URL; the secret travels in the `Authorization` header. Outcomes:
 
-- **Exactly one match** → the five `Token*` / `Account*` metadata fields are populated from the response and the credential is stored.
-- **Zero matches or multiple matches** → the command fails; the credential is not stored.
-- **HTTP error (network, non-2xx)** → the command fails; the credential is not stored.
+- **The record for that id** → the five `Token*` / `Account*` metadata fields are populated from the response and the credential is stored.
+- **A token not in the `idt:…:…` shape** → the prompt rejects it.
+- **A record for a different id, or an incomplete record** → the command fails; the credential is not stored.
+- **HTTP error (network, non-2xx, including a 401 for a wrong secret)** → the command fails; the credential is not stored.
 
 This front-loads the "is this token real?" check — no half-valid credentials sitting in the keystore waiting to 401 later. The validation uses a named `HttpClient` (`SoftwareOneCredentialCollector.HttpClientName`) so consumers can pre-configure it:
 
@@ -117,12 +118,11 @@ services.AddHttpClient(SoftwareOneCredentialCollector.HttpClientName, c =>
 
 `AddSoftwareOneAuthProvider()` registers that named client itself, with
 `IHttpClientFactory`'s **default logging suppressed** (`RemoveAllLoggers()`).
-That matters because the lookup passes the token in the query string, and
+Up to 2.4.0 the lookup passed the token in the query string, and
 `Microsoft.Extensions.Http` 8.x logs the full request URI at `Information`
-level — so without the suppression any consumer with an information-level
-logger would write the plaintext, long-lived token to its log on every
-`accounts add`. (10.x redacts the query, so this is reachable specifically for
-consumers on the net8.0 floor.) Pre-configuring the client as above adds to the
+level, so without the suppression the plaintext token reached any
+information-level log. The lookup now puts only the token id in the URL; the
+suppression stays as defence in depth. Pre-configuring the client as above adds to the
 same registration and keeps the suppression; it does not affect logging for any
 other `HttpClient` in your application.
 

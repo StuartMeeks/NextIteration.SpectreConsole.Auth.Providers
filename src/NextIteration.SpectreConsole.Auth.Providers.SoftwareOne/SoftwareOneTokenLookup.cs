@@ -4,18 +4,11 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne
 {
     /// <summary>
     /// Wire-format DTO for the SoftwareOne Marketplace
-    /// <c>GET /v1/accounts/api-tokens?eq(token,'…')&amp;limit=2</c>
-    /// response. The API returns an envelope with a <c>data</c> array of
-    /// matching token records plus pagination metadata we don't consume.
-    /// Kept internal — implementation detail of
+    /// <c>GET /v1/accounts/api-tokens/{id}</c> response: a single API token
+    /// record. Only the fields the credential stores are mapped. Kept
+    /// internal — implementation detail of
     /// <see cref="SoftwareOneCredentialCollector"/>.
     /// </summary>
-    internal sealed class SoftwareOneTokenSearchResult
-    {
-        [JsonPropertyName("data")]
-        public required List<SoftwareOneTokenDto> Data { get; init; }
-    }
-
     internal sealed class SoftwareOneTokenDto
     {
         [JsonPropertyName("id")]
