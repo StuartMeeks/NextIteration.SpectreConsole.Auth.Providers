@@ -11,6 +11,16 @@ and each package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Test projects pin `System.Text.Json` to 10.0.16 on `net8.0`.** Two high-severity .NET
+  denial-of-service advisories (GHSA-jhxf-6qff-p2jg, GHSA-mr7c-36pq-2g89) cover
+  10.0.0–10.0.15, and `Microsoft.Testing.Extensions.CodeCoverage` 18.12.0 — the latest —
+  pulls 10.0.10 onto `net8.0`. `NU1903` is an error here, so restore failed and every CI
+  leg went red, on `main` and on every open PR. The pin is test-only: no shipped package
+  references `System.Text.Json`, so no consumer floor moves. Remove it once a CodeCoverage
+  release depends on 10.0.16 or later.
+
 ### Fixed
 
 - **CodeQL `cs/local-not-disposed` alert in the SoftwareOne HTTP-logging tests.** The test handler built its `HttpResponseMessage` inline inside `Task.FromResult`, so the analyser could not see that ownership passes to the caller, which disposes it. The response now comes from a small factory method, matching the other stub handlers. Test code only; no package change.
