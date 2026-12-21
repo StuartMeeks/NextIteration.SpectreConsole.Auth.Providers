@@ -18,7 +18,7 @@ Drops a ready-to-use `AdobeCredential`, `AdobeToken`, authentication service (OA
 dotnet add package NextIteration.SpectreConsole.Auth.Providers.Adobe
 ```
 
-Requires the core package (`NextIteration.SpectreConsole.Auth`, major-capped range `[2.3.0,3.0.0)`) — NuGet pulls it in transitively. Core 1.x is not supported: core 2.0.0 added a `CancellationToken` to the interfaces these providers implement.
+Requires the core package (`NextIteration.SpectreConsole.Auth`, major-capped range `[2.4.0,3.0.0)`) — NuGet pulls it in transitively. Core 1.x is not supported: core 2.0.0 added a `CancellationToken` to the interfaces these providers implement.
 
 ---
 
@@ -99,6 +99,16 @@ Adobe IMS issues short-lived bearer tokens via the OAuth2 **client-credentials**
 4. The service wraps it in an `AdobeToken` with a 30-second clock-skew buffer on `IsExpired`.
 
 The hardcoded scope set is `openid,AdobeID,read_organizations` — enough to list organisations the service account belongs to. **This is typically not sufficient for real VIP Marketplace operations** (transactions, SKU catalogue, projected product context). If your flow needs richer scopes, you'll currently need to wrap this service. Configurable scopes are a planned follow-up.
+
+---
+
+## Limiting what a credential can do
+
+The stored client secret is what matters here: the access tokens it obtains last 24 hours, but the secret lasts until you rotate it, and it can mint new tokens at will. That matters most when something else running as you, such as an AI coding agent or a compromised dependency, can read the credential store (see [Who can read your credentials](https://github.com/StuartMeeks/NextIteration.SpectreConsole.Auth#who-can-read-your-credentials) in the core package).
+
+- Use a dedicated integration in the Adobe Developer Console for the CLI, with only the APIs and product profiles it needs.
+- Keep `Production` credentials off machines where agents or untrusted tools run; use `Sandbox` there.
+- To rotate, add a second client secret in the Developer Console, run `accounts add` with it and `accounts select` it, then `accounts delete` the old account and remove the old secret.
 
 ---
 

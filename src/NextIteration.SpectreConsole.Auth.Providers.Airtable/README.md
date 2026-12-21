@@ -18,7 +18,7 @@ Drops a ready-to-use `AirtableCredential`, `AirtableToken`, authentication servi
 dotnet add package NextIteration.SpectreConsole.Auth.Providers.Airtable
 ```
 
-Requires the core package (`NextIteration.SpectreConsole.Auth`, major-capped range `[2.3.0,3.0.0)`) — NuGet pulls it in transitively. Core 1.x is not supported: core 2.0.0 added a `CancellationToken` to the interfaces these providers implement.
+Requires the core package (`NextIteration.SpectreConsole.Auth`, major-capped range `[2.4.0,3.0.0)`) — NuGet pulls it in transitively. Core 1.x is not supported: core 2.0.0 added a `CancellationToken` to the interfaces these providers implement.
 
 ---
 
@@ -89,6 +89,18 @@ The token never leaves the credential store unencrypted. `accounts list` renders
 Airtable Personal Access Tokens are **long-lived** and created manually in the Airtable account UI. Scopes (e.g. `data.records:read`, `schema.bases:read`) and base-access restrictions are set at token-creation time. There is no exchange or refresh flow, so `AirtableAuthenticationService.AuthenticateAsync()` is a pass-through: it deserialises the selected credential, validates it, and projects it into an `AirtableToken`. `IsExpired` is hard-coded to `false`, but PATs **can be revoked** from the Airtable UI — a revoked token surfaces as a 401 on the first API call. Consumers should treat 401 as "prompt for a fresh credential" rather than relying on `IsExpired`.
 
 `AirtableAuthenticationService.ApiBaseUrl` is exposed as a static field holding `https://api.airtable.com/` — the token's `BaseUrl` is initialised from it.
+
+---
+
+## Limiting what a token can do
+
+An Airtable PAT never expires on its own, so whatever it can reach stays reachable until you revoke it. That matters most when something else running as you, such as an AI coding agent or a compromised dependency, can read the credential store (see [Who can read your credentials](https://github.com/StuartMeeks/NextIteration.SpectreConsole.Auth#who-can-read-your-credentials) in the core package). When you create the token:
+
+- Grant only the scopes your CLI calls. Leave out the write scopes if it only reads.
+- Restrict it to the bases it needs rather than *All current and future bases*.
+- Use a separate token per tool, so revoking one doesn't break the others.
+
+To rotate, create the new token, run `accounts add` with it and `accounts select` it, then `accounts delete` the old account and revoke the old token in Airtable.
 
 ---
 

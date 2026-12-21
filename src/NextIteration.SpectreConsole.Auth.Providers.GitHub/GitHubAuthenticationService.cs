@@ -9,29 +9,31 @@ namespace NextIteration.SpectreConsole.Auth.Providers.GitHub
     /// <summary>
     /// Projects the selected <see cref="GitHubCredential"/> into a
     /// <see cref="GitHubToken"/>. For a classic (non-expiring) OAuth App this is
-    /// a straight pass-through of the stored token. For an OAuth App that issues
+    /// a straight pass-through of the stored token. For an app that issues
     /// expiring tokens, an expired access token is refreshed via
     /// <c>POST {WebBaseUrl}login/oauth/access_token</c> (<c>grant_type=refresh_token</c>)
     /// before the token is returned.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The refreshed access token is <b>not</b> written back to the credential
-    /// store in this version — each authenticate call that needs a refresh
-    /// performs one. Consumers that authenticate frequently against an expiring
-    /// app should cache the returned <see cref="GitHubToken"/> for its lifetime.
-    /// Persisting it would need an update API on the core credential store.
+    /// When the parameterless <see cref="AuthenticateAsync(CancellationToken)"/>
+    /// refreshes the selected credential, it writes the new access token, its
+    /// expiry and the <i>rotated</i> refresh token back to the store with
+    /// <see cref="ICredentialManager.ReplaceCredentialAsync"/>. GitHub rotates
+    /// the refresh token on every use, so without that write-back the stored
+    /// one would be spent after the first refresh and the account would have to
+    /// be re-added at the next expiry. With it, an app that issues
+    /// expiring tokens keeps working until the refresh token itself lapses
+    /// (six months by default).
     /// </para>
     /// <para>
-    /// <b>Consequence:</b> GitHub <i>rotates</i> the refresh token — the token
-    /// response carries a new <c>refresh_token</c> and the one just used stops
-    /// working. Since nothing is persisted, the stored refresh token is spent
-    /// after the first refresh, and "each authenticate call that needs a refresh
-    /// performs one" holds only for that first one. The next expiry surfaces as
-    /// <i>"GitHub token refresh was rejected … run `accounts add` again"</i>,
-    /// which is the actual remedy: re-add the account. This affects only OAuth
-    /// Apps configured to issue expiring tokens; with non-expiring tokens there
-    /// is no refresh token and no refresh.
+    /// The write-back is best effort. It only replaces the credential the
+    /// refresh started from (if another process changed the selection or
+    /// refreshed it first, the newer data is left alone), and a store failure
+    /// does not fail authentication: the freshly issued token is still
+    /// returned. <see cref="AuthenticateAsync(GitHubCredential, CancellationToken)"/>
+    /// never writes, because a credential passed in by the caller has no known
+    /// place in the store.
     /// </para>
     /// <para>
     /// Consumers must register <c>IHttpClientFactory</c> (<c>services.AddHttpClient()</c>).
@@ -95,7 +97,16 @@ namespace NextIteration.SpectreConsole.Auth.Providers.GitHub
                 GitHubCredential.JsonOptions,
                 $"Failed to deserialize the stored {GitHubCredential.ProviderName} credential. It may have been written by an incompatible version — delete it and re-run `accounts add`.");
 
-            return await AuthenticateAsync(credential, cancellationToken).ConfigureAwait(false);
+            ValidateCredential(credential);
+
+            if (!NeedsRefresh(credential))
+            {
+                return PassThrough(credential);
+            }
+
+            var (token, refreshed) = await RefreshAsync(credential, cancellationToken).ConfigureAwait(false);
+            await TryPersistRefreshAsync(credential.RefreshToken!, refreshed, cancellationToken).ConfigureAwait(false);
+            return token;
         }
 
         /// <inheritdoc />
@@ -104,23 +115,30 @@ namespace NextIteration.SpectreConsole.Auth.Providers.GitHub
             ArgumentNullException.ThrowIfNull(credential);
             ValidateCredential(credential);
 
-            var isExpired = credential.AccessTokenExpiresAt is { } expiry
-                && _now() >= expiry - GitHubToken.ExpiryClockSkew;
-
-            // Refresh only when the token is expired AND we have a refresh token
-            // to do it with; otherwise pass the stored token straight through.
-            if (isExpired && !string.IsNullOrEmpty(credential.RefreshToken))
+            if (!NeedsRefresh(credential))
             {
-                return await RefreshAsync(credential, cancellationToken).ConfigureAwait(false);
+                return PassThrough(credential);
             }
 
-            return new GitHubToken
-            {
-                AccessToken = credential.AccessToken,
-                BaseUrl = credential.ApiBaseUrl,
-                ExpiresAt = credential.AccessTokenExpiresAt,
-            };
+            var (token, _) = await RefreshAsync(credential, cancellationToken).ConfigureAwait(false);
+            return token;
         }
+
+        /// <summary>
+        /// Refresh only when the token is expired AND there is a refresh token
+        /// to do it with; otherwise the stored token is passed straight through.
+        /// </summary>
+        private bool NeedsRefresh(GitHubCredential credential)
+            => credential.AccessTokenExpiresAt is { } expiry
+                && _now() >= expiry - GitHubToken.ExpiryClockSkew
+                && !string.IsNullOrEmpty(credential.RefreshToken);
+
+        private static GitHubToken PassThrough(GitHubCredential credential) => new()
+        {
+            AccessToken = credential.AccessToken,
+            BaseUrl = credential.ApiBaseUrl,
+            ExpiresAt = credential.AccessTokenExpiresAt,
+        };
 
         /// <inheritdoc />
         public Task<bool> ValidateTokenAsync(GitHubToken token, CancellationToken cancellationToken = default)
@@ -129,7 +147,8 @@ namespace NextIteration.SpectreConsole.Auth.Providers.GitHub
             return Task.FromResult(!token.IsExpired);
         }
 
-        private async Task<GitHubToken> RefreshAsync(GitHubCredential credential, CancellationToken cancellationToken = default)
+        private async Task<(GitHubToken Token, GitHubCredential Refreshed)> RefreshAsync(
+            GitHubCredential credential, CancellationToken cancellationToken)
         {
             var client = _httpClientFactory.CreateClient(HttpClientName);
 
@@ -170,12 +189,97 @@ namespace NextIteration.SpectreConsole.Auth.Providers.GitHub
                 ? _now() + TimeSpan.FromSeconds(seconds)
                 : null;
 
-            return new GitHubToken
+            var token = new GitHubToken
             {
                 AccessToken = dto.AccessToken!,
                 BaseUrl = credential.ApiBaseUrl,
                 ExpiresAt = expiresAt,
             };
+
+            // Everything that identifies the account carries over; only the
+            // token material changes. A response that omits refresh_token or
+            // scope keeps the stored value rather than erasing it.
+            var refreshed = new GitHubCredential
+            {
+                ClientId = credential.ClientId,
+                AccessToken = dto.AccessToken!,
+                RefreshToken = string.IsNullOrEmpty(dto.RefreshToken) ? credential.RefreshToken : dto.RefreshToken,
+                AccessTokenExpiresAt = expiresAt,
+                Scopes = dto.Scope ?? credential.Scopes,
+                WebBaseUrl = credential.WebBaseUrl,
+                ApiBaseUrl = credential.ApiBaseUrl,
+                Login = credential.Login,
+                Name = credential.Name,
+                Environment = credential.Environment,
+            };
+
+            return (token, refreshed);
+        }
+
+        /// <summary>
+        /// Writes a refreshed credential back over the selected one, provided
+        /// the selected one still holds the refresh token this refresh spent.
+        /// </summary>
+        /// <remarks>
+        /// The check closes the gap between reading the selected credential and
+        /// writing it back: if the selection moved to another account, or a
+        /// concurrent process refreshed and stored first, the stored refresh
+        /// token no longer matches and the newer data is kept. Store failures
+        /// are swallowed because the caller already holds a valid access token;
+        /// failing now would throw that away and leave the store no better off.
+        /// Cancellation still propagates.
+        /// </remarks>
+        private async Task TryPersistRefreshAsync(
+            string spentRefreshToken, GitHubCredential refreshed, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var summaries = await _credentialManager
+                    .ListCredentialsAsync(GitHubCredential.ProviderName, cancellationToken)
+                    .ConfigureAwait(false);
+                var selected = summaries.FirstOrDefault(s => s.IsSelected);
+                if (selected is null)
+                {
+                    return;
+                }
+
+                var currentJson = await _credentialManager
+                    .GetCredentialByIdAsync(GitHubCredential.ProviderName, selected.AccountId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (currentJson is null)
+                {
+                    return;
+                }
+
+                var current = JsonSerializer.Deserialize<GitHubCredential>(currentJson, GitHubCredential.JsonOptions);
+                if (!string.Equals(current?.RefreshToken, spentRefreshToken, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                _ = await _credentialManager
+                    .ReplaceCredentialAsync(
+                        selected.AccountId,
+                        JsonSerializer.Serialize(refreshed, GitHubCredential.JsonOptions),
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (InvalidOperationException)
+            {
+                // Store backend failure (unreadable payload, keychain or keyring error).
+            }
+            catch (JsonException)
+            {
+                // The stored payload changed shape underneath us; leave it alone.
+            }
+            catch (IOException)
+            {
+                // File backend could not write.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // File backend was denied access.
+            }
         }
 
         /// <summary>
