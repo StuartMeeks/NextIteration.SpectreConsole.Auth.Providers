@@ -70,7 +70,7 @@
 			2.x would fail at runtime; the range turns that into a restore
 			error instead. Consumers on core 1.x cannot use these providers.
 		-->
-		<PackageVersion Include="NextIteration.SpectreConsole.Auth" Version="[2.3.0,3.0.0)" />
+		<PackageVersion Include="NextIteration.SpectreConsole.Auth" Version="[2.4.0, 3.0.0)" />
 	</ItemGroup>
 
 	<!-- Build / source-link tooling (PrivateAssets in csprojs). STANDARD.md 1.7. -->
