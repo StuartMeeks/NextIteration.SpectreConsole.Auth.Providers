@@ -18,11 +18,13 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The validation step performs an authenticated
-    /// <c>GET {BaseUrl}/v1/accounts/api-tokens?eq(token,'…')&amp;limit=2</c>
-    /// call. If the lookup fails (network error, non-success status, zero
-    /// matches, or multiple matches) the collector throws and the
-    /// credential is <b>not</b> stored — failing fast keeps the keystore
+    /// Marketplace API tokens have the shape <c>idt:TKN-xxxx-xxxx:secret</c>.
+    /// The validation step takes the token id from the middle segment and
+    /// performs an authenticated
+    /// <c>GET {BaseUrl}/v1/accounts/api-tokens/{TKN-id}</c> call. If the
+    /// token is not in that shape, or the lookup fails (network error,
+    /// non-success status, a record for a different id, or a malformed
+    /// response) the collector throws and the credential is <b>not</b> stored — failing fast keeps the keystore
     /// free of half-valid credentials that would 401 on first use anyway.
     /// </para>
     /// <para>
@@ -42,12 +44,16 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne
         /// </summary>
         public const string HttpClientName = "SoftwareOne Credential Validator";
 
-        private const string DefaultBaseUrl = "https://api.softwareone.com/";
+        private const string DefaultBaseUrl = "https://api.platform.softwareone.com/public/";
+
+        // The literal prefix of every Marketplace API token
+        // (idt:TKN-xxxx-xxxx:secret).
+        private const string TokenPrefix = "idt:";
 
         // Cached composite format avoids re-parsing the format string on
         // every lookup (CA1863).
         private static readonly CompositeFormat TokenLookupPathFormat
-            = CompositeFormat.Parse("v1/accounts/api-tokens?eq(token,'{0}')&limit=2");
+            = CompositeFormat.Parse("v1/accounts/api-tokens/{0}");
 
         // Cached options for the lookup response — shared across calls
         // (CA1869).
@@ -78,9 +84,7 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne
             var apiToken = await AnsiConsole.PromptAsync(
                 new TextPrompt<string>("Enter API Token:")
                     .Secret()
-                    .Validate(value => string.IsNullOrWhiteSpace(value)
-                        ? ValidationResult.Error("API token cannot be empty")
-                        : ValidationResult.Success()), cancellationToken).ConfigureAwait(false);
+                    .Validate(ValidateApiToken), cancellationToken).ConfigureAwait(false);
 
             var baseUrlInput = await AnsiConsole.PromptAsync(
                 new TextPrompt<string>("Enter Base URL:")
@@ -122,19 +126,32 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne
 
         /// <summary>
         /// Calls the Marketplace API to resolve the supplied token to its
-        /// record. Returns the single matching <see cref="SoftwareOneTokenDto"/>
-        /// on success; throws <see cref="InvalidOperationException"/> on
-        /// any failure mode (HTTP error, zero matches, multiple matches,
-        /// malformed response).
+        /// record. Returns the <see cref="SoftwareOneTokenDto"/> on success;
+        /// throws <see cref="InvalidOperationException"/> on any failure mode
+        /// (token not in the <c>idt:TKN-…:…</c> shape, HTTP error, a record
+        /// for a different token id, malformed response).
         /// </summary>
+        /// <remarks>
+        /// This used to search with <c>GET v1/accounts/api-tokens?eq(token,'…')</c>.
+        /// The Marketplace API no longer allows filtering on <c>token</c> and
+        /// answers that with <c>400</c> ("Invalid property path"), so the token
+        /// is now resolved by the id it carries. That also keeps the secret out
+        /// of the request URL: only the token id is in the path.
+        /// </remarks>
         internal async Task<SoftwareOneTokenDto> LookupTokenAsync(Uri baseUrl, string apiToken, CancellationToken cancellationToken = default)
         {
+            if (!TryGetTokenId(apiToken, out var tokenId))
+            {
+                throw new InvalidOperationException(
+                    "The SoftwareOne API token is not in the expected format (idt:TKN-xxxx-xxxx:secret). Copy the full token value from the Marketplace portal.");
+            }
+
             var client = _httpClientFactory.CreateClient(HttpClientName);
 
             var requestUri = new Uri(EnsureTrailingSlash(baseUrl), string.Format(
                 System.Globalization.CultureInfo.InvariantCulture,
                 TokenLookupPathFormat,
-                Uri.EscapeDataString(apiToken)));
+                Uri.EscapeDataString(tokenId)));
 
             // ^ string.Format signature that takes CompositeFormat keeps
             //   CA1863 satisfied — unlike the plain string-format overload.
@@ -149,8 +166,8 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne
             if (!response.IsSuccessStatusCode)
             {
                 // Sanitise before surfacing: a misbehaving upstream proxy can
-                // echo the request URL — which carries the token in the
-                // eq(token,'…') query — back into an error page. Redact the
+                // echo the request — including the Authorization header that
+                // carries the token — back into an error page. Redact the
                 // literal token and cap the slice we keep so neither logs
                 // nor exception aggregators receive credential material.
                 var safeBody = SanitiseErrorBody(responseBody, apiToken);
@@ -158,47 +175,88 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne
                     $"SoftwareOne token lookup failed: {(int)response.StatusCode} {response.StatusCode}. Body: {safeBody}");
             }
 
-            var result = DeserializeOrThrow<SoftwareOneTokenSearchResult>(
+            var match = DeserializeOrThrow<SoftwareOneTokenDto>(
                 responseBody,
                 TokenLookupJsonOptions,
-                "SoftwareOne token lookup returned a success status with a body that did not deserialize to a search result.");
+                "SoftwareOne token lookup returned a success status with a body that did not deserialize to an API token record.");
 
             // `required` is satisfied by a property being *present* in the JSON,
             // not by its value being non-null, and RespectNullableAnnotations is
-            // not enabled — so {"data":null} deserializes cleanly and the Count
-            // below would be a NullReferenceException rather than a message the
-            // user can act on.
-            if (result.Data is null)
+            // not enabled — so a record whose account object is JSON null would
+            // reach the collector and throw a NullReferenceException on
+            // tokenDto.Account.Id, mid-way through building the credential.
+            if (match.Id is null || match.Name is null || match.Account is null)
             {
                 throw new InvalidOperationException(
-                    "SoftwareOne token lookup returned a 200 response whose data array was null.");
+                    "SoftwareOne token lookup returned a 200 response whose token record was incomplete.");
             }
 
-            if (result.Data.Count == 0)
+            // A gateway or mock that answers every path with the same record
+            // would otherwise enrich the credential with another token's
+            // metadata.
+            if (!string.Equals(match.Id, tokenId, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
-                    "SoftwareOne token lookup returned zero matches — the token was not found in the Marketplace. Check the token value and try again.");
-            }
-
-            if (result.Data.Count > 1)
-            {
-                throw new InvalidOperationException(
-                    $"SoftwareOne token lookup returned {result.Data.Count} matches for what should be a unique token value. The Marketplace API response is ambiguous; aborting rather than guessing.");
-            }
-
-            var match = result.Data[0];
-
-            // Same `required`-is-only-presence caveat: a record whose account
-            // object is JSON null would reach the collector and throw a
-            // NullReferenceException on tokenDto.Account.Id, mid-way through
-            // building the credential.
-            if (match is null || match.Account is null)
-            {
-                throw new InvalidOperationException(
-                    "SoftwareOne token lookup returned a 200 response whose matching token record was incomplete.");
+                    $"SoftwareOne token lookup for {tokenId} returned the record for {match.Id}. The Marketplace API response does not match the token; aborting rather than guessing.");
             }
 
             return match;
+        }
+
+        /// <summary>
+        /// Extracts the token id from a Marketplace API token of the shape
+        /// <c>idt:TKN-xxxx-xxxx:secret</c>. Returns <see langword="false"/>
+        /// when the value is not in that shape.
+        /// </summary>
+        internal static bool TryGetTokenId(string? apiToken, out string tokenId)
+        {
+            tokenId = string.Empty;
+
+            if (string.IsNullOrWhiteSpace(apiToken)
+                || !apiToken.StartsWith(TokenPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var rest = apiToken.AsSpan(TokenPrefix.Length);
+            var separator = rest.IndexOf(':');
+
+            // Need a non-empty id and a non-empty secret after it.
+            if (separator <= 0 || separator == rest.Length - 1)
+            {
+                return false;
+            }
+
+            var id = rest[..separator];
+
+            foreach (var c in id)
+            {
+                if (!char.IsAsciiLetterOrDigit(c) && c != '-')
+                {
+                    return false;
+                }
+            }
+
+            tokenId = id.ToString();
+            return true;
+        }
+
+        /// <summary>
+        /// Prompt validator for the API token: rejects empty input and values
+        /// that are not in the <c>idt:TKN-xxxx-xxxx:secret</c> shape, so a
+        /// truncated paste is caught at the prompt rather than after the
+        /// remaining questions.
+        /// </summary>
+        internal static ValidationResult ValidateApiToken(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return ValidationResult.Error("API token cannot be empty");
+            }
+
+            return TryGetTokenId(value, out _)
+                ? ValidationResult.Success()
+                : ValidationResult.Error("API token must be in the form idt:TKN-xxxx-xxxx:secret");
         }
 
         /// <summary>
@@ -225,7 +283,7 @@ namespace NextIteration.SpectreConsole.Auth.Providers.SoftwareOne
             }
 
             return ValidationResult.Error(
-                "Must use https. http is only accepted for loopback addresses (the SoftwareOne API token is sent in the URL query and must not traverse the network in cleartext).");
+                "Must use https. http is only accepted for loopback addresses (the SoftwareOne API token is sent with every request and must not traverse the network in cleartext).");
         }
 
         /// <summary>

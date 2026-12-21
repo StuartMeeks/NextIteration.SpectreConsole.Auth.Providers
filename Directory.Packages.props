@@ -50,10 +50,13 @@
 			ICredentialSummaryProvider / ICredentialManager contracts could
 			break. Bump the upper bound deliberately after validating against
 			the next major.
-			Floored at 2.3.0: the version built and tested against. The floor
+			Floored at 2.4.2: the version built and tested against. The floor
 			tracks the tested-against version per STANDARD.md 1.4, so it moves
 			with each core adoption. A range resolves to its floor, so raising it
-			is what actually delivers a new core to consumers. Core 2.3.0 added
+			is what actually delivers a new core to consumers. Core 2.4.1 fixed a
+			macOS Keychain read-after-write race; 2.4.2 is documentation only.
+			Core 2.4.0 added ICredentialManager.ReplaceCredentialAsync, which the
+			GitHub provider's token write-back needs. Core 2.3.0 added
 			the `accounts info` command; core 2.2.0 moved to Spectre.Console.Cli
 			0.57.2. Neither changed a provider-facing interface or platform floor.
 			Core 2.1.0 raised its own net10
@@ -70,7 +73,7 @@
 			2.x would fail at runtime; the range turns that into a restore
 			error instead. Consumers on core 1.x cannot use these providers.
 		-->
-		<PackageVersion Include="NextIteration.SpectreConsole.Auth" Version="[2.4.0, 3.0.0)" />
+		<PackageVersion Include="NextIteration.SpectreConsole.Auth" Version="[2.4.2, 3.0.0)" />
 	</ItemGroup>
 
 	<!-- Build / source-link tooling (PrivateAssets in csprojs). STANDARD.md 1.7. -->
