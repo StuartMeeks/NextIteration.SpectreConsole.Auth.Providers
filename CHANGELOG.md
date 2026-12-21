@@ -11,6 +11,27 @@ and each package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **GitHub: refreshed tokens are written back to the store.** When the parameterless
+  `AuthenticateAsync()` refreshes an expired access token, it now saves the new access token,
+  its expiry and the rotated refresh token with `ICredentialManager.ReplaceCredentialAsync`
+  (core 2.4.0). GitHub rotates the refresh token on every use, so before this the stored one
+  was spent after the first refresh and the account had to be re-added at the next expiry,
+  which made expiring tokens impractical. The write only replaces the credential the refresh
+  started from, and a store failure still returns the fresh token. Short-lived tokens limit
+  what a leaked credential is worth, for example to an AI agent running as the user.
+  `AuthenticateAsync(GitHubCredential)` still never writes.
+
+### Documentation
+
+- **Token-hygiene guidance in every provider README.** GitHub explains how to get expiring
+  tokens (a GitHub App with *User-to-server token expiration*). Airtable, SoftwareOne and
+  Adobe, whose secrets do not expire, cover scoping the secret down and rotating it. All link
+  to the core package's *Who can read your credentials* section.
+- **Required core range corrected to `[2.4.0,3.0.0)`** in the four READMEs. They still said
+  `[2.3.0,3.0.0)` after the floor moved, and the GitHub write-back now needs 2.4.0.
+
 ### Security
 
 - **Test projects pin `System.Text.Json` to 10.0.16 on `net8.0`.** Two high-severity .NET

@@ -18,13 +18,13 @@ Drops a ready-to-use `GitHubCredential`, `GitHubToken`, authentication service, 
 dotnet add package NextIteration.SpectreConsole.Auth.Providers.GitHub
 ```
 
-Requires the core package (`NextIteration.SpectreConsole.Auth`, major-capped range `[2.3.0,3.0.0)`) — NuGet pulls it in transitively. Core 1.x is not supported: core 2.0.0 added a `CancellationToken` to the interfaces these providers implement.
+Requires the core package (`NextIteration.SpectreConsole.Auth`, major-capped range `[2.4.0,3.0.0)`) — NuGet pulls it in transitively. Core 1.x is not supported: core 2.0.0 added a `CancellationToken` to the interfaces these providers implement.
 
 ---
 
 ## Prerequisites
 
-You need an **OAuth App** with **device flow enabled**:
+You need an **OAuth App** or a **GitHub App** with **device flow enabled** (a GitHub App gives you expiring tokens; see [Prefer expiring tokens](#prefer-expiring-tokens)):
 
 1. Create an OAuth App under *GitHub → Settings → Developer settings → OAuth Apps* (or your org's settings).
 2. Tick **Enable Device Flow** in the app's settings.
@@ -106,7 +106,7 @@ Each `accounts add` run serialises a `GitHubCredential` into the encrypted keyst
 |------------------------|-----------------------|----------------------------------------------------------------------------------|
 | `ClientId`             | prompt                | The OAuth App's public client id                                                 |
 | `AccessToken`          | device flow           | The user access token                                                            |
-| `RefreshToken`         | device flow           | Only present if the OAuth App issues **expiring** tokens; otherwise `null`        |
+| `RefreshToken`         | device flow           | Only present if the app issues **expiring** tokens; otherwise `null`               |
 | `AccessTokenExpiresAt` | device flow           | Only present for expiring tokens; otherwise `null`                               |
 | `Scopes`               | token response        | Space-delimited granted scopes, verbatim — empty if GitHub omits `scope`         |
 | `WebBaseUrl`           | derived from host     | `https://github.com/` or `https://{host}/` for GitHub Enterprise Server          |
@@ -121,17 +121,21 @@ Each `accounts add` run serialises a `GitHubCredential` into the encrypted keyst
 ## Authentication model
 
 - **Classic OAuth App (non-expiring tokens).** The stored access token is used forever; `GitHubAuthenticationService.AuthenticateAsync()` is a straight pass-through. A revoked token surfaces as a `401` on first use.
-- **OAuth App with expiring user tokens.** The device flow also returns a refresh token and expiry. When the stored access token is expired (with a 30-second clock-skew buffer), the auth service refreshes it via `POST {host}/login/oauth/access_token` (`grant_type=refresh_token`) before returning a fresh `GitHubToken`.
+- **App with expiring user tokens** (a GitHub App with token expiration on). The device flow also returns a refresh token and expiry. When the stored access token is expired (with a 30-second clock-skew buffer), the auth service refreshes it via `POST {host}/login/oauth/access_token` (`grant_type=refresh_token`) and **writes the new access token, its expiry and the rotated refresh token back to the store** before returning a fresh `GitHubToken`.
 
-### Known limitation
+### Prefer expiring tokens
 
-A refreshed access token is **not** written back to the keystore in this version — each authenticate call that needs a refresh performs one. Consumers that authenticate frequently against an expiring app should cache the returned `GitHubToken` for its lifetime. (Persisting the refreshed token would require an update API on the core credential store.)
+Expiring tokens come from a **GitHub App** rather than a classic OAuth App. Register a GitHub App, tick **Enable Device Flow**, and leave **User-to-server token expiration** on (*Developer settings → GitHub Apps → your app → Optional features*; it is on by default for new apps). Its client id works at the same prompt. A GitHub App takes its permissions from the app's settings, not from the scopes you enter, and the token response carries no scope, so `accounts list` shows `(none)` for scopes.
 
-**What that means in practice:** GitHub *rotates* the refresh token — the response carries a new `refresh_token` and the one just used stops working. Because nothing is persisted, the stored refresh token is spent after the **first** refresh. The next time the access token expires you get:
+Access tokens then last eight hours and refresh tokens six months, so a token copied off the machine stops working on its own. That matters most when something else running as you, such as an AI coding agent or a compromised dependency, can read the credential store. See [Who can read your credentials](https://github.com/StuartMeeks/NextIteration.SpectreConsole.Auth#who-can-read-your-credentials) in the core package. Refreshing needs no client secret, because the tokens come from the device flow.
 
-> GitHub token refresh was rejected: … The refresh token may be expired — run `accounts add` again.
+Before 2.5.0 the refreshed token was not saved. GitHub rotates the refresh token on every use, so the stored one was spent after the first refresh and the account had to be re-added at the next expiry. The write-back removes that, and expiring tokens now work until the refresh token itself lapses.
 
-and re-adding the account is the remedy. This applies only to OAuth Apps configured to issue **expiring** tokens; with non-expiring tokens there is no refresh token and no refresh.
+The write-back only happens through the parameterless `AuthenticateAsync()`, which knows which stored credential it read. `AuthenticateAsync(GitHubCredential)` refreshes a credential you pass in but never writes. The write-back is best effort, too:
+
+- It only overwrites the credential the refresh started from. If another process refreshed first, or the selection moved to a different account, the newer data is kept.
+- A store failure doesn't fail authentication. You still get the fresh token, and the next expiry may then need `accounts add` again.
+- Two processes refreshing at the same moment both present the same refresh token, and GitHub accepts it only once. The loser gets *"GitHub token refresh was rejected"*; retrying picks up the token the winner stored.
 
 ---
 

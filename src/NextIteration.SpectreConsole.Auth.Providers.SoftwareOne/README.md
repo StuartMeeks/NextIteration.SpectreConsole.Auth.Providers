@@ -18,7 +18,7 @@ Drops a ready-to-use `SoftwareOneCredential`, `SoftwareOneToken`, authentication
 dotnet add package NextIteration.SpectreConsole.Auth.Providers.SoftwareOne
 ```
 
-Requires the core package (`NextIteration.SpectreConsole.Auth`, major-capped range `[2.3.0,3.0.0)`) — NuGet pulls it in transitively. Core 1.x is not supported: core 2.0.0 added a `CancellationToken` to the interfaces these providers implement.
+Requires the core package (`NextIteration.SpectreConsole.Auth`, major-capped range `[2.4.0,3.0.0)`) — NuGet pulls it in transitively. Core 1.x is not supported: core 2.0.0 added a `CancellationToken` to the interfaces these providers implement.
 
 ---
 
@@ -125,6 +125,16 @@ logger would write the plaintext, long-lived token to its log on every
 consumers on the net8.0 floor.) Pre-configuring the client as above adds to the
 same registration and keeps the suppression; it does not affect logging for any
 other `HttpClient` in your application.
+
+---
+
+## Limiting what a token can do
+
+SoftwareOne API tokens never expire on their own, so whatever a token can reach stays reachable until it is revoked. That matters most when something else running as you, such as an AI coding agent or a compromised dependency, can read the credential store (see [Who can read your credentials](https://github.com/StuartMeeks/NextIteration.SpectreConsole.Auth#who-can-read-your-credentials) in the core package).
+
+- Give the token's account the least access your CLI needs, and prefer a token on a dedicated account over one on a personal account with broad rights.
+- Keep `Production` tokens off machines where agents or untrusted tools run; use `Test` or `Staging` there.
+- To rotate, issue a new token in the portal, run `accounts add` with it and `accounts select` it, then `accounts delete` the old account and revoke the old token in the portal.
 
 ---
 

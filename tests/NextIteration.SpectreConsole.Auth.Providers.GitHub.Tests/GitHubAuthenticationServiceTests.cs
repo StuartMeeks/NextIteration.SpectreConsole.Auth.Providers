@@ -91,17 +91,11 @@ namespace NextIteration.SpectreConsole.Auth.Providers.GitHub.Tests
         [Fact]
         public async Task AuthenticateAsync_Refresh_DiscardsTheRotatedRefreshToken()
         {
-            // Pins the documented limitation rather than implying coverage that
-            // does not exist. The happy-path test above stubs
-            // "refresh_token": "ghr_new" and asserts nothing about it, which
-            // reads as if rotation were handled.
-            //
-            // GitHub rotates the refresh token on use: the response carries a
-            // new one and the token just used stops working. GitHubToken has no
-            // member to carry it and nothing is written back to the store, so
-            // the stored refresh token is spent after this first refresh. If a
-            // future core release adds an update API to ICredentialManager,
-            // this test is the one that should change.
+            // The overload that takes a credential has no idea where that
+            // credential lives, so it must not write anything back: the rotated
+            // refresh token is dropped and the caller's object is untouched.
+            // Write-back belongs to the parameterless overload, covered by the
+            // *_WriteBack_* tests below.
             var stub = StubHttpClientFactory.ReturningJson(
                 """{ "access_token": "gho_fresh", "token_type": "bearer", "expires_in": 28800, "refresh_token": "ghr_rotated" }""");
             var svc = Service(stub);
@@ -111,8 +105,7 @@ namespace NextIteration.SpectreConsole.Auth.Providers.GitHub.Tests
 
             Assert.Equal("gho_fresh", token.AccessToken);
             // The rotated token is nowhere in the result, and the credential we
-            // passed in is unchanged — so a second expiry will present the spent
-            // "ghr_old" and be rejected.
+            // passed in is unchanged.
             Assert.Equal("ghr_old", credential.RefreshToken);
             Assert.DoesNotContain(
                 "ghr_rotated",
@@ -252,6 +245,130 @@ namespace NextIteration.SpectreConsole.Auth.Providers.GitHub.Tests
             var svc = Service(StubHttpClientFactory.ReturningJson("{}"));
 
             await Assert.ThrowsAsync<ArgumentException>(() => svc.AuthenticateAsync(credential));
+        }
+
+        private static FakeCredentialManager StoreHolding(GitHubCredential credential)
+            => new() { SelectedCredentialJson = JsonSerializer.Serialize(credential, GitHubCredential.JsonOptions) };
+
+        private static GitHubCredential Stored(FakeCredentialManager manager)
+            => JsonSerializer.Deserialize<GitHubCredential>(manager.SelectedCredentialJson!, GitHubCredential.JsonOptions)!;
+
+        [Fact]
+        public async Task AuthenticateAsync_WriteBack_StoresTheRotatedRefreshTokenAndNewAccessToken()
+        {
+            var stub = StubHttpClientFactory.ReturningJson(
+                """{ "access_token": "gho_fresh", "token_type": "bearer", "expires_in": 28800, "refresh_token": "ghr_rotated" }""");
+            var original = Credential(expiresAt: Now - TimeSpan.FromMinutes(1), refreshToken: "ghr_old");
+            var manager = StoreHolding(original);
+            var svc = Service(stub, manager);
+
+            var token = await svc.AuthenticateAsync();
+
+            Assert.Equal("gho_fresh", token.AccessToken);
+            Assert.Single(manager.Replacements);
+
+            var stored = Stored(manager);
+            Assert.Equal("gho_fresh", stored.AccessToken);
+            Assert.Equal("ghr_rotated", stored.RefreshToken);
+            Assert.Equal(Now + TimeSpan.FromSeconds(28800), stored.AccessTokenExpiresAt);
+
+            // Identity carries over unchanged; the response had no scope, so the stored scopes stay.
+            Assert.Equal(original.ClientId, stored.ClientId);
+            Assert.Equal(original.Login, stored.Login);
+            Assert.Equal(original.Scopes, stored.Scopes);
+            Assert.Equal(original.WebBaseUrl, stored.WebBaseUrl);
+            Assert.Equal(original.ApiBaseUrl, stored.ApiBaseUrl);
+            Assert.Equal(original.Environment, stored.Environment);
+        }
+
+        [Fact]
+        public async Task AuthenticateAsync_WriteBack_SecondExpiryUsesTheRotatedRefreshToken()
+        {
+            // The scenario the write-back exists for: before it, the second
+            // expiry presented the spent "ghr_old" and the account had to be re-added.
+            var clock = Now;
+            var stub = StubHttpClientFactory.ReturningJson(
+                """{ "access_token": "gho_fresh", "token_type": "bearer", "expires_in": 3600, "refresh_token": "ghr_rotated" }""");
+            var manager = StoreHolding(Credential(expiresAt: Now - TimeSpan.FromMinutes(1), refreshToken: "ghr_old"));
+            var svc = new GitHubAuthenticationService(manager, stub, () => clock);
+
+            _ = await svc.AuthenticateAsync();
+            clock = Now + TimeSpan.FromHours(2);
+            _ = await svc.AuthenticateAsync();
+
+            Assert.Equal(2, stub.Requests.Count);
+            Assert.Contains("refresh_token=ghr_old", stub.RequestBodies[0], StringComparison.Ordinal);
+            Assert.Contains("refresh_token=ghr_rotated", stub.RequestBodies[1], StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task AuthenticateAsync_WriteBack_KeepsNewerDataWrittenMeanwhile()
+        {
+            // Another process refreshed (or the user re-added the account) between
+            // our read and our write: the stored refresh token is no longer the
+            // one we spent, so ours must not overwrite it.
+            var stub = StubHttpClientFactory.ReturningJson(
+                """{ "access_token": "gho_fresh", "token_type": "bearer", "expires_in": 28800, "refresh_token": "ghr_ours" }""");
+            var manager = StoreHolding(Credential(expiresAt: Now - TimeSpan.FromMinutes(1), refreshToken: "ghr_old"));
+            var theirs = JsonSerializer.Serialize(
+                Credential(expiresAt: Now + TimeSpan.FromHours(8), refreshToken: "ghr_theirs", accessToken: "gho_theirs"),
+                GitHubCredential.JsonOptions);
+            manager.AfterList = () => manager.SelectedCredentialJson = theirs;
+            var svc = Service(stub, manager);
+
+            var token = await svc.AuthenticateAsync();
+
+            Assert.Equal("gho_fresh", token.AccessToken);
+            Assert.Empty(manager.Replacements);
+            Assert.Equal("ghr_theirs", Stored(manager).RefreshToken);
+        }
+
+        [Theory]
+        [InlineData("invalid")]
+        [InlineData("io")]
+        [InlineData("unauthorized")]
+        public async Task AuthenticateAsync_WriteBack_StoreFailureStillReturnsTheFreshToken(string failure)
+        {
+            var stub = StubHttpClientFactory.ReturningJson(
+                """{ "access_token": "gho_fresh", "token_type": "bearer", "expires_in": 28800, "refresh_token": "ghr_rotated" }""");
+            var manager = StoreHolding(Credential(expiresAt: Now - TimeSpan.FromMinutes(1), refreshToken: "ghr_old"));
+            manager.ReplaceFailure = failure switch
+            {
+                "invalid" => new InvalidOperationException("keychain said no"),
+                "io" => new IOException("disk full"),
+                _ => new UnauthorizedAccessException("denied"),
+            };
+            var svc = Service(stub, manager);
+
+            var token = await svc.AuthenticateAsync();
+
+            Assert.Equal("gho_fresh", token.AccessToken);
+        }
+
+        [Fact]
+        public async Task AuthenticateAsync_WriteBack_NothingWrittenWhenNoRefreshNeeded()
+        {
+            var manager = StoreHolding(Credential(expiresAt: Now + TimeSpan.FromHours(1), refreshToken: "ghr_x"));
+            var svc = Service(StubHttpClientFactory.ReturningJson("{}"), manager);
+
+            _ = await svc.AuthenticateAsync();
+
+            Assert.Empty(manager.Replacements);
+        }
+
+        [Fact]
+        public async Task AuthenticateAsync_WithCredential_NeverWritesToTheStore()
+        {
+            var stub = StubHttpClientFactory.ReturningJson(
+                """{ "access_token": "gho_fresh", "token_type": "bearer", "expires_in": 28800, "refresh_token": "ghr_rotated" }""");
+            var credential = Credential(expiresAt: Now - TimeSpan.FromMinutes(1), refreshToken: "ghr_old");
+            var manager = StoreHolding(credential);
+            var svc = Service(stub, manager);
+
+            _ = await svc.AuthenticateAsync(credential);
+
+            Assert.Empty(manager.Replacements);
+            Assert.Equal("ghr_old", Stored(manager).RefreshToken);
         }
 
         [Fact]
